@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: transcript-search
+spec:
+  type: ClusterIP
+  selector:
+    app: transcript-search
+  ports:
+    - port: 80
+      targetPort: 8000
