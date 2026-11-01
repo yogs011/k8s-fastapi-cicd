@@ -1,0 +1,73 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  test:
+    name: Unit tests (pytest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - run: pytest -v
+
+  k8s-smoke-test:
+    name: Deploy to a temporary Kubernetes cluster (kind) + smoke test
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: ci
+      - name: Build image and load it into the cluster
+        run: |
+          docker build -t transcript-search:ci .
+          kind load docker-image transcript-search:ci --name ci
+      - name: Install chart with Helm
+        run: |
+          helm install ts ./helm/transcript-search \
+            --set image.tag=ci --set appVersion=ci-${{ github.sha }}
+          kubectl rollout status deployment/ts --timeout=120s
+          kubectl get pods
+      - name: Smoke test /health through the Service
+        run: |
+          kubectl port-forward svc/ts 8080:80 &
+          sleep 5
+          curl --fail http://localhost:8080/health
+          curl --fail http://localhost:8080/version
+
+  publish-image:
+    name: Build and push image to GHCR
+    runs-on: ubuntu-latest
+    needs: [test, k8s-smoke-test]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compute lowercase image name
+        id: img
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ steps.img.outputs.name }}:${{ github.sha }}
+            ${{ steps.img.outputs.name }}:latest
